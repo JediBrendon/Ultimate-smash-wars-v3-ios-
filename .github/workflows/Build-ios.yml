@@ -4,70 +4,12 @@ on:
 concurrency:
   group: build-ios
   cancel-in-progress: true
-# Free GitHub Mac machines are sometimes short on one macOS version ("Due to capacity constraints...", "The job was not acquired by Runner").
-# So this tries macOS 26 first; if no machine could be had (or the build failed), it tries macOS 15, then an Intel Mac. Only one IPA is made.
+# Free GitHub Mac machines are often short ("Due to capacity constraints...", "The job was not acquired by Runner", "Internal server error").
+# So this tries up to four Macs in turn - macOS 15, macOS 26, an Intel Mac, then macOS 15 again - and stops at the first one that builds the IPA.
+# A try that never got a machine counts as a miss whether GitHub marks it failed or cancelled.
 jobs:
-  mac26:
-    name: build on macos-26
-    runs-on: macos-26
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - name: Unpack the project (lsw_ios_1.zip + lsw_ios_2.zip)
-        shell: bash
-        run: |
-          set -e
-          dest="$RUNNER_TEMP/proj"; rm -rf "$dest"; mkdir -p "$dest"
-          zips=$(find . -name 'lsw_ios*.zip' -not -path './.git/*' | sort)
-          [ -n "$zips" ] || { echo "::error::No lsw_ios_1.zip / lsw_ios_2.zip in the repo"; exit 1; }
-          for z in $zips; do echo "Unpacking $z"; unzip -q -o "$z" -d "$dest"; done
-          mk=$(find "$dest" -name Makefile.3ds | head -1)
-          [ -n "$mk" ] || { echo "::error::Makefile.3ds not found - upload both lsw_ios zips"; exit 1; }
-          proj=$(dirname "$mk")
-          [ -f "$proj/ios/build_ios.sh" ] || { echo "::error::ios/build_ios.sh missing in the project"; exit 1; }
-          [ -d "$proj/gfx_hd" ] || echo "::warning::gfx_hd missing - lsw_ios_2.zip not uploaded? The game will use the low-res backdrops."
-          if [ -f "$proj/gfx_hd/hbg8.png" ]; then rm -f "$proj/gfx_hd/hbg8.jpg"; fi
-          echo "PROJECT_DIR=$proj" >> "$GITHUB_ENV"
-          echo "::notice::Building $proj (build id $(cat "$proj/BUILD_ID.txt"))"
-      - name: Pack the game assets
-        shell: bash
-        run: |
-          set -e
-          cd "$PROJECT_DIR"
-          python -m pip install --quiet pillow numpy
-          [ -d gfx ] || tar xf gfx_pngs.tar
-          python tools/pack_assets.py
-          ls -la pc_assets/assets.pak
-      - name: Build the IPA
-        shell: bash
-        run: |
-          cd "$PROJECT_DIR"
-          bash ios/build_ios.sh 2>&1 | tee build.log
-          exit ${PIPESTATUS[0]}
-      - name: Show compiler errors
-        if: failure()
-        shell: bash
-        run: |
-          cd "$PROJECT_DIR"
-          echo "===== ERRORS ====="; grep -E 'error:|Undefined symbols|ld: |\*\* BUILD FAILED|not found' -A3 build.log | head -80 || true
-      - uses: actions/upload-artifact@v4
-        with:
-          name: usw-ios-ipa
-          path: ${{ env.PROJECT_DIR }}/out/UltimateSmashWars.ipa
-          if-no-files-found: error
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: usw-ios-buildlog
-          path: ${{ env.PROJECT_DIR }}/build.log
-          if-no-files-found: ignore
-  mac15:
-    name: build on macos-15
-    needs: [mac26]
-    if: ${{ !cancelled() && needs.mac26.result == 'failure' }}
+  try1:
+    name: try 1 - macos-15
     runs-on: macos-15
     timeout-minutes: 45
     steps:
@@ -123,11 +65,129 @@ jobs:
           name: usw-ios-buildlog
           path: ${{ env.PROJECT_DIR }}/build.log
           if-no-files-found: ignore
-  intel:
-    name: build on macos-15-intel
-    needs: [mac26, mac15]
-    if: ${{ !cancelled() && needs.mac26.result == 'failure' && needs.mac15.result == 'failure' }}
+  try2:
+    name: try 2 - macos-26
+    needs: [try1]
+    if: ${{ always() && needs.try1.result != 'success' }}
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Unpack the project (lsw_ios_1.zip + lsw_ios_2.zip)
+        shell: bash
+        run: |
+          set -e
+          dest="$RUNNER_TEMP/proj"; rm -rf "$dest"; mkdir -p "$dest"
+          zips=$(find . -name 'lsw_ios*.zip' -not -path './.git/*' | sort)
+          [ -n "$zips" ] || { echo "::error::No lsw_ios_1.zip / lsw_ios_2.zip in the repo"; exit 1; }
+          for z in $zips; do echo "Unpacking $z"; unzip -q -o "$z" -d "$dest"; done
+          mk=$(find "$dest" -name Makefile.3ds | head -1)
+          [ -n "$mk" ] || { echo "::error::Makefile.3ds not found - upload both lsw_ios zips"; exit 1; }
+          proj=$(dirname "$mk")
+          [ -f "$proj/ios/build_ios.sh" ] || { echo "::error::ios/build_ios.sh missing in the project"; exit 1; }
+          [ -d "$proj/gfx_hd" ] || echo "::warning::gfx_hd missing - lsw_ios_2.zip not uploaded? The game will use the low-res backdrops."
+          if [ -f "$proj/gfx_hd/hbg8.png" ]; then rm -f "$proj/gfx_hd/hbg8.jpg"; fi
+          echo "PROJECT_DIR=$proj" >> "$GITHUB_ENV"
+          echo "::notice::Building $proj (build id $(cat "$proj/BUILD_ID.txt"))"
+      - name: Pack the game assets
+        shell: bash
+        run: |
+          set -e
+          cd "$PROJECT_DIR"
+          python -m pip install --quiet pillow numpy
+          [ -d gfx ] || tar xf gfx_pngs.tar
+          python tools/pack_assets.py
+          ls -la pc_assets/assets.pak
+      - name: Build the IPA
+        shell: bash
+        run: |
+          cd "$PROJECT_DIR"
+          bash ios/build_ios.sh 2>&1 | tee build.log
+          exit ${PIPESTATUS[0]}
+      - name: Show compiler errors
+        if: failure()
+        shell: bash
+        run: |
+          cd "$PROJECT_DIR"
+          echo "===== ERRORS ====="; grep -E 'error:|Undefined symbols|ld: |\*\* BUILD FAILED|not found' -A3 build.log | head -80 || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: usw-ios-ipa
+          path: ${{ env.PROJECT_DIR }}/out/UltimateSmashWars.ipa
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: usw-ios-buildlog
+          path: ${{ env.PROJECT_DIR }}/build.log
+          if-no-files-found: ignore
+  try3:
+    name: try 3 - macos-15-intel
+    needs: [try1, try2]
+    if: ${{ always() && needs.try1.result != 'success' && needs.try2.result != 'success' }}
     runs-on: macos-15-intel
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Unpack the project (lsw_ios_1.zip + lsw_ios_2.zip)
+        shell: bash
+        run: |
+          set -e
+          dest="$RUNNER_TEMP/proj"; rm -rf "$dest"; mkdir -p "$dest"
+          zips=$(find . -name 'lsw_ios*.zip' -not -path './.git/*' | sort)
+          [ -n "$zips" ] || { echo "::error::No lsw_ios_1.zip / lsw_ios_2.zip in the repo"; exit 1; }
+          for z in $zips; do echo "Unpacking $z"; unzip -q -o "$z" -d "$dest"; done
+          mk=$(find "$dest" -name Makefile.3ds | head -1)
+          [ -n "$mk" ] || { echo "::error::Makefile.3ds not found - upload both lsw_ios zips"; exit 1; }
+          proj=$(dirname "$mk")
+          [ -f "$proj/ios/build_ios.sh" ] || { echo "::error::ios/build_ios.sh missing in the project"; exit 1; }
+          [ -d "$proj/gfx_hd" ] || echo "::warning::gfx_hd missing - lsw_ios_2.zip not uploaded? The game will use the low-res backdrops."
+          if [ -f "$proj/gfx_hd/hbg8.png" ]; then rm -f "$proj/gfx_hd/hbg8.jpg"; fi
+          echo "PROJECT_DIR=$proj" >> "$GITHUB_ENV"
+          echo "::notice::Building $proj (build id $(cat "$proj/BUILD_ID.txt"))"
+      - name: Pack the game assets
+        shell: bash
+        run: |
+          set -e
+          cd "$PROJECT_DIR"
+          python -m pip install --quiet pillow numpy
+          [ -d gfx ] || tar xf gfx_pngs.tar
+          python tools/pack_assets.py
+          ls -la pc_assets/assets.pak
+      - name: Build the IPA
+        shell: bash
+        run: |
+          cd "$PROJECT_DIR"
+          bash ios/build_ios.sh 2>&1 | tee build.log
+          exit ${PIPESTATUS[0]}
+      - name: Show compiler errors
+        if: failure()
+        shell: bash
+        run: |
+          cd "$PROJECT_DIR"
+          echo "===== ERRORS ====="; grep -E 'error:|Undefined symbols|ld: |\*\* BUILD FAILED|not found' -A3 build.log | head -80 || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: usw-ios-ipa
+          path: ${{ env.PROJECT_DIR }}/out/UltimateSmashWars.ipa
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: usw-ios-buildlog
+          path: ${{ env.PROJECT_DIR }}/build.log
+          if-no-files-found: ignore
+  try4:
+    name: try 4 - macos-15
+    needs: [try1, try2, try3]
+    if: ${{ always() && needs.try1.result != 'success' && needs.try2.result != 'success' && needs.try3.result != 'success' }}
+    runs-on: macos-15
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
