@@ -1,9 +1,14 @@
 name: Build iOS (IPA for SideStore)
 on:
   workflow_dispatch:
+concurrency:
+  group: build-ios
+  cancel-in-progress: true
 jobs:
   build:
-    runs-on: macos-latest
+    # A fixed macOS image instead of macos-latest: the moving 'latest' label can sit waiting for a machine that never boots.
+    runs-on: macos-15
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
